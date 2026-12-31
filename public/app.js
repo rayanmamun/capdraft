@@ -28,6 +28,7 @@
     joinCode: "",
     customPrompt: "",
     selected: null,
+    poppedFor: null,
     bid: 1,
     bidKey: null,
     pitch: "",
@@ -305,6 +306,8 @@
       ),
       watchers.length > 0 && h("p", { class: "muted small" }, `Watching: ${watchers.map((p) => p.name).join(", ")}`),
       drafters.length < 2 && h("p", { class: "muted small" }, "You need at least 2 players. Send the invite link to your group chat."),
+      drafters.length >= 2 && S.nextStarterId && h("p", { class: "muted small", style: "margin:0" },
+        `${S.nextStarterId === me().id ? "You open" : `${nameOf(S.nextStarterId)} opens`} the first pick this game. The first pick moves to the next player each game.`),
       h("div", { class: "row" },
         h("button", { class: "primary grow", onclick: shareLink }, "Share invite link"),
         h("a", { href: `${roomLink()}?watch=1`, target: "_blank", class: "muted small" }, "Big screen view")
@@ -348,21 +351,26 @@
         host && h("button", { class: "primary block", onclick: () => send("board:generate") }, "Build the board")
       );
     } else {
+      const list = h("div", { class: "board", style: "margin-top:8px" },
+        S.board.map((it) =>
+          h("div", { class: "item" },
+            h("div", { class: "grow" }, h("div", { class: "name" }, it.name), h("div", { class: "blurb" }, it.blurb)),
+            h("button", { class: "small ghost", disabled: !!S.busy, onclick: () => send("board:swap", { itemId: it.id }), title: "Swap this pick" }, S.busy === "swap" ? "…" : "Swap")
+          )
+        )
+      );
       boardCard = h("div", { class: "card stack" },
         h("div", { class: "row between" },
-          h("div", { class: "row" }, h("h3", {}, `Draft board (${S.board.length})`), aiTag(S.boardSource)),
+          h("div", { class: "row" }, h("h3", {}, `Draft board ready (${S.board.length} secret picks)`), aiTag(S.boardSource)),
           host && h("button", { class: "small ghost", disabled: !!S.busy, onclick: () => send("board:generate") }, "Reroll all")
         ),
+        h("p", { class: "muted small", style: "margin:0" }, "The picks stay hidden and come up one at a time during the draft, in a random order."),
         !boardBigEnough && h("p", { class: "small", style: "color:var(--accent)" },
           `${drafters.length} players need ${S.boardSizeNeeded} picks. ${host ? "Reroll to make a bigger board." : ""}`),
-        S.boardSource !== "ai" && h("p", { class: "muted small" }, "Stand-in board: the AI isn't switched on yet, so this comes from a short built-in list."),
-        h("div", { class: "board" },
-          S.board.map((it) =>
-            h("div", { class: "item" },
-              h("div", { class: "grow" }, h("div", { class: "name" }, it.name), h("div", { class: "blurb" }, it.blurb)),
-              host && h("button", { class: "small ghost", disabled: !!S.busy, onclick: () => send("board:swap", { itemId: it.id }), title: "Swap this pick" }, S.busy === "swap" ? "…" : "Swap")
-            )
-          )
+        S.boardSource !== "ai" && h("p", { class: "muted small", style: "margin:0" }, "Stand-in board: the AI isn't switched on yet, so this comes from a short built-in list."),
+        host && h("details", { open: ui.peek || null, ontoggle: (e) => (ui.peek = e.target.open) },
+          h("summary", { class: "muted small" }, "Peek at the board to swap picks (spoilers)"),
+          list
         )
       );
     }
@@ -421,60 +429,68 @@
     const myId = me().id;
     const myTurn = a.turnId === myId;
     const drafting = iDraft();
-    const lotItem = a.lot && S.board.find((b) => b.id === a.lot.itemId);
+    const revealing = a.turnType === "reveal";
+    const lotItem = a.lot && !revealing ? S.board.find((b) => b.id === a.lot.itemId) : null;
     const myMax = S.maxBids[myId] ?? 0;
     const myTeam = S.teams[myId];
+    const minBid = a.lot ? a.lot.highBid + 1 : 1;
 
     // Reset the bid amount whenever the lot or its price changes.
-    const key = a.lot ? `${a.lot.itemId}:${a.lot.highBid}` : `nom:${a.seq}`;
+    const key = a.lot ? `${a.lot.itemId}:${a.lot.highBid}:${a.turnType}` : `none:${a.seq}`;
     if (ui.bidKey !== key) {
       ui.bidKey = key;
-      ui.bid = a.lot ? Math.min(myMax, a.lot.highBid + 1) : 1;
+      ui.bid = Math.min(myMax, minBid);
     }
 
-    const justSold = a.lastAward && Date.now() + clockOffset - a.lastAward.at < 3500 && !a.lot
-      ? a.lastAward : null;
+    const justSold = a.lastAward && Date.now() + clockOffset - a.lastAward.at < 4000 ? a.lastAward : null;
+    const soldItem = justSold && S.board.find((b) => b.id === justSold.itemId);
+    const popNow = lotItem && ui.poppedFor !== lotItem.id;
+    if (lotItem) ui.poppedFor = lotItem.id;
 
-    const lotCard = h("div", { class: `card lot ${justSold && ui.lastAwardShown !== a.lastAward.at ? "flash" : ""}` },
+    let lotBody;
+    if (revealing) {
+      lotBody = [
+        h("p", { class: "muted small", style: "margin:0" }, `Pick ${a.revealed}`),
+        h("div", { class: "mystery" }, "?"),
+        h("p", { class: "turn", style: "margin:0" }, "Next pick coming up…"),
+      ];
+    } else if (lotItem) {
+      const opening = a.turnType === "open";
+      lotBody = [
+        h("p", { class: "muted small", style: "margin:0" }, `Pick ${a.revealed}`),
+        h("div", { class: `name ${popNow ? "pop" : ""}` }, lotItem.name),
+        h("div", { class: "muted small" }, lotItem.blurb),
+        opening
+          ? h("div", { class: "bid", style: "font-size:20px;margin:14px 0 4px;color:var(--muted)" }, "No bids yet")
+          : [
+              h("div", { class: "bid" }, a.lot.highBid),
+              h("div", { class: "muted small" }, `top bid by ${a.lot.highBidderId === myId ? "you" : nameOf(a.lot.highBidderId)}`),
+            ],
+        h("p", { class: `turn ${myTurn ? "you" : ""}`, style: "margin-top:10px" },
+          opening
+            ? myTurn ? "You open the bidding " : `${nameOf(a.turnId)} opens the bidding `
+            : myTurn ? "Your turn: bid more or pass " : `${nameOf(a.turnId)} is deciding `,
+          clockEl(a.turnEndsAt)),
+      ];
+    }
+
+    const lotCard = h("div", { class: "card lot" },
       justSold && h("p", { class: "small", style: "color:var(--good);font-weight:700" },
-        `Sold: ${S.board.find((b) => b.id === justSold.itemId)?.name} to ${nameOf(justSold.by)} for ${justSold.price}`),
-      lotItem
-        ? [
-            h("div", { class: "name" }, lotItem.name),
-            h("div", { class: "muted small" }, lotItem.blurb),
-            h("div", { class: "bid" }, a.lot.highBid),
-            h("div", { class: "muted small" }, `top bid by ${a.lot.highBidderId === myId ? "you" : nameOf(a.lot.highBidderId)}`),
-            h("p", { class: `turn ${myTurn ? "you" : ""}`, style: "margin-top:10px" },
-              myTurn ? "Your turn: bid more or pass " : `${nameOf(a.turnId)} is deciding `, clockEl(a.turnEndsAt)),
-          ]
-        : h("p", { class: `turn ${myTurn ? "you" : ""}` },
-            myTurn ? "Your turn: pick something to put up " : `${nameOf(a.turnId)} is choosing a pick to put up `, clockEl(a.turnEndsAt)),
-      isHost() && !myTurn && h("button", { class: "small ghost", style: "margin-top:8px", onclick: () => send("host:skip") },
-        a.turnType === "nominate" ? `Skip ${nameOf(a.turnId)} (auto-pick)` : `Pass for ${nameOf(a.turnId)}`)
+        `Sold: ${soldItem?.name} to ${justSold.by === myId ? "you" : nameOf(justSold.by)} for ${justSold.price}`),
+      lotBody,
+      isHost() && !myTurn && !revealing && h("button", { class: "small ghost", style: "margin-top:8px", onclick: () => send("host:skip") },
+        a.turnType === "open" ? `Open for ${nameOf(a.turnId)} at 1` : `Pass for ${nameOf(a.turnId)}`)
     );
-    if (justSold) ui.lastAwardShown = a.lastAward.at;
 
-    const open = S.board.filter((b) => !b.ownerId);
     const taken = S.board.filter((b) => b.ownerId);
-    const nominating = myTurn && a.turnType === "nominate";
-    if (nominating && ui.selected && !open.some((b) => b.id === ui.selected)) ui.selected = null;
-
     const boardCard = h("div", { class: "card stack" },
       h("div", { class: "row between" },
-        h("h3", {}, nominating ? "Tap a pick to put it up" : `Still on the board (${open.length})`),
+        h("h3", {}, `${a.hiddenLeft} picks still hidden`),
         aiTag(S.boardSource)
       ),
-      h("div", { class: "board" },
-        open.map((it) =>
-          nominating
-            ? h("button", { class: `item ${ui.selected === it.id ? "sel" : ""}`, onclick: () => { ui.selected = it.id; ui.bid = Math.min(ui.bid, myMax) || 1; render(); } },
-                h("div", { class: "grow" }, h("div", { class: "name" }, it.name), h("div", { class: "blurb" }, it.blurb)))
-            : h("div", { class: `item ${a.lot?.itemId === it.id ? "sel" : ""}` },
-                h("div", { class: "grow" }, h("div", { class: "name" }, it.name), h("div", { class: "blurb" }, it.blurb)))
-        )
-      ),
+      h("p", { class: "muted small", style: "margin:0" }, "Picks come up one at a time in a random order, so you never know what's next."),
       taken.length > 0 && h("details", {},
-        h("summary", { class: "muted small" }, `Taken (${taken.length})`),
+        h("summary", { class: "muted small" }, `Sold so far (${taken.length})`),
         h("div", { class: "board", style: "margin-top:8px" },
           taken.map((it) => h("div", { class: "item taken" },
             h("div", { class: "grow" }, h("div", { class: "name" }, it.name), h("div", { class: "blurb" }, nameOf(it.ownerId))),
@@ -492,23 +508,30 @@
 
     // Action dock
     let action = null;
-    const stepper = (min, max) =>
-      h("div", { class: "stepper" },
-        h("button", { disabled: ui.bid <= min, onclick: () => { ui.bid = Math.max(min, ui.bid - 1); render(); } }, "−"),
-        h("div", { class: "val" }, ui.bid),
-        h("button", { disabled: ui.bid >= max, onclick: () => { ui.bid = Math.min(max, ui.bid + 1); render(); } }, "+")
+    const setBid = (v) => { ui.bid = Math.max(minBid, Math.min(myMax, v)); render(); };
+    const stepper = () =>
+      h("div", { class: "stack" },
+        h("div", { class: "stepper" },
+          h("button", { disabled: ui.bid <= minBid, onclick: () => setBid(ui.bid - 1) }, "−"),
+          h("div", { class: "val" }, ui.bid),
+          h("button", { disabled: ui.bid >= myMax, onclick: () => setBid(ui.bid + 1) }, "+")
+        ),
+        h("div", { class: "row", style: "justify-content:center" },
+          h("button", { class: "small ghost", disabled: ui.bid >= myMax, onclick: () => setBid(ui.bid + 5) }, "+5"),
+          h("button", { class: "small ghost", disabled: ui.bid >= myMax, onclick: () => setBid(myMax) }, `All in (${myMax})`)
+        )
       );
     if (drafting) {
+      const slots = S.settings.roster - myTeam.picks.length;
       const status = h("p", { class: "center small muted", style: "margin:0" },
-        `You: ${myTeam.tokensLeft} tokens · ${S.settings.roster - myTeam.picks.length} picks to go · max bid ${myMax}`);
-      if (nominating) {
-        const sel = S.board.find((b) => b.id === ui.selected);
-        action = sel
-          ? dock(status, h("p", { class: "center", style: "margin:0" }, "Opening bid for ", h("b", {}, sel.name)), stepper(1, myMax),
-              h("button", { class: "primary block", onclick: () => send("auction:nominate", { itemId: sel.id, bid: ui.bid }) }, `Put it up for ${ui.bid}`))
-          : dock(status, h("p", { class: "center turn you", style: "margin:0" }, "Tap a pick on the board to put it up."));
+        slots > 0
+          ? `You: ${myTeam.tokensLeft} tokens left · ${slots} ${slots === 1 ? "pick" : "picks"} to go`
+          : `Your squad is full · ${myTeam.tokensLeft} tokens unspent`);
+      if (myTurn && a.turnType === "open") {
+        action = dock(status, stepper(),
+          h("button", { class: "primary block", onclick: () => send("auction:bid", { amount: ui.bid }) }, `Open at ${ui.bid}`));
       } else if (myTurn && a.turnType === "bid") {
-        action = dock(status, stepper(a.lot.highBid + 1, myMax),
+        action = dock(status, stepper(),
           h("div", { class: "row" },
             h("button", { class: "danger grow", onclick: () => send("auction:pass") }, "Pass"),
             h("button", { class: "primary grow", onclick: () => send("auction:bid", { amount: ui.bid }) }, `Bid ${ui.bid}`)

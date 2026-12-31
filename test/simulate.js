@@ -5,7 +5,7 @@ import { io } from "socket.io-client";
 
 const PORT = 3999;
 const URL = `http://localhost:${PORT}`;
-const env = { ...process.env, PORT: String(PORT), ANTHROPIC_API_KEY: "" };
+const env = { ...process.env, PORT: String(PORT), ANTHROPIC_API_KEY: "", REVEAL_MS: "30" };
 const srv = spawn(process.execPath, ["server/index.js"], { env, stdio: ["ignore", "pipe", "inherit"] });
 let serverLog = "";
 srv.stdout.on("data", (d) => (serverLog += d));
@@ -46,13 +46,15 @@ async function playRound(phones, host, round) {
     const a = st.auction;
     const actor = phones.find((p) => p.joined.playerId === a.turnId);
     const before = a.seq;
-    if (a.turnType === "nominate") {
-      const open = st.board.filter((b) => !b.ownerId);
-      const max = st.maxBids[actor.joined.playerId];
-      actor.s.emit("auction:nominate", { itemId: open[0].id, bid: Math.min(max, 1 + Math.floor(Math.random() * 3)) });
+    const max = st.maxBids[actor.joined.playerId];
+    if (a.turnType === "reveal") {
+      // Nobody can see the pick during the drumroll.
+      if (st.board.some((b) => !b.hidden && !b.ownerId)) fail("pick visible during reveal");
+    } else if (a.turnType === "open") {
+      if (!st.board.find((b) => b.id === a.lot.itemId)?.name) fail("opened pick not shown");
+      actor.s.emit("auction:bid", { amount: Math.min(max, 1 + Math.floor(Math.random() * 4)) });
     } else {
-      const max = st.maxBids[actor.joined.playerId];
-      if (Math.random() < 0.5 && max > a.lot.highBid) actor.s.emit("auction:bid", { amount: a.lot.highBid + 1 });
+      if (Math.random() < 0.5 && max > a.lot.highBid) actor.s.emit("auction:bid", { amount: a.lot.highBid + 1 + Math.floor(Math.random() * 2 * (max > a.lot.highBid + 1)) });
       else actor.s.emit("auction:pass");
     }
     await until(() => host.state.auction?.seq !== before || host.state.phase !== "auction", "move to apply");
@@ -68,7 +70,8 @@ async function playRound(phones, host, round) {
   for (const sid of st.seats) {
     const t = st.teams[sid];
     const spent = t.picks.reduce((s, iid) => s + st.board.find((b) => b.id === iid).price, 0);
-    if (t.picks.length !== st.settings.roster) fail("roster not full");
+    if (t.picks.length > st.settings.roster) fail("roster overfull");
+    if (t.picks.length < st.settings.roster && t.tokensLeft > 0) fail("draft ended with a player who could still bid");
     if (spent + t.tokensLeft !== st.settings.budget || t.tokensLeft < 0) fail("budget maths wrong");
   }
   console.log(`round ${round}: ${moves} moves, teams`, st.seats.map((s) => `${st.players.find((p) => p.id === s).name}=${st.teams[s].tokensLeft} left`).join(", "));

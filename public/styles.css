@@ -159,3 +159,14 @@ button:disabled { opacity: 0.45; cursor: default; }
   body.screen main { max-width: 1100px; }
   body.screen .teams { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
 }
+
+.mystery {
+  width: 96px; height: 96px; margin: 12px auto; border-radius: 22px;
+  display: grid; place-items: center; font-size: 56px; font-weight: 900;
+  background: var(--panel2); color: var(--accent); border: 2px dashed var(--accent);
+  animation: wobble 0.5s ease-in-out infinite alternate;
+}
+@keyframes wobble { from { transform: rotate(-6deg) scale(0.96); } to { transform: rotate(6deg) scale(1.04); } }
+.pop { animation: pop 0.55s cubic-bezier(.2,1.6,.4,1); }
+@keyframes pop { 0% { transform: scale(0.3); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
+details summary { cursor: pointer; }

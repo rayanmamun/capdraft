@@ -14,6 +14,8 @@ export const LIMITS = {
 const id = () => crypto.randomBytes(6).toString("hex");
 const secret = () => crypto.randomBytes(16).toString("hex");
 
+export const REVEAL_MS = Number(process.env.REVEAL_MS || 2500); // drumroll before each pick
+
 export const cleanText = (s, max) =>
   String(s ?? "")
     .replace(/[\u0000-\u001f\u007f]/g, " ")
@@ -121,7 +123,7 @@ export class Room {
   }
 
   boardSizeToGenerate() {
-    // A few extra picks so the last nominations are still real choices.
+    // A few extra picks, so nobody can work out what's left near the end.
     return Math.min(70, this.boardSizeNeeded() + Math.max(4, this.drafters().length));
   }
 
@@ -146,6 +148,17 @@ export class Room {
   }
 
   // ---------- round start ----------
+  nextStarterIndex(drafters) {
+    if (this.lastStarterJoinedAt == null) return 0;
+    const next = drafters.findIndex((p) => p.joinedAt > this.lastStarterJoinedAt);
+    return next === -1 ? 0 : next;
+  }
+
+  nextStarterId() {
+    const d = this.drafters().filter((p) => p.connected).sort((a, b) => a.joinedAt - b.joinedAt);
+    return d.length ? d[this.nextStarterIndex(d)].id : null;
+  }
+
   startRound(pid) {
     if (!this.isHost(pid)) return { error: "Only the host can start the draft." };
     if (this.phase !== "lobby") return { error: "A round is already running." };
@@ -163,9 +176,11 @@ export class Room {
       };
 
     this.round += 1;
-    // Rotate who opens each round so Player 1 isn't always first.
-    const shift = (this.round - 1) % drafters.length;
+    // Each game starts with the next player after last game's starter (in join order),
+    // so everyone gets to open a draft. Works even if people join or leave between games.
+    const shift = this.nextStarterIndex(drafters);
     const ordered = drafters.slice(shift).concat(drafters.slice(0, shift));
+    this.lastStarterJoinedAt = ordered[0].joinedAt;
     this.seats = ordered.map((p) => p.id);
     this.teams = {};
     for (const sid of this.seats) this.teams[sid] = { tokensLeft: this.settings.budget, picks: [] };
@@ -177,9 +192,15 @@ export class Room {
     this.verdict = null;
     this.log = [];
     this.phase = "auction";
-    this.auction = { nominatorIdx: 0, lot: null, turnId: null, turnType: null, turnEndsAt: null };
-    this.addLog(`Round ${this.round} started. ${this.name(this.seats[0])} opens.`);
-    this.beginNomination(0);
+    // Picks come up one at a time, in a random order nobody knows in advance.
+    const queue = this.board.map((b) => b.id);
+    for (let i = queue.length - 1; i > 0; i--) {
+      const j = crypto.randomInt(i + 1);
+      [queue[i], queue[j]] = [queue[j], queue[i]];
+    }
+    this.auction = { queue, revealed: 0, openerIdx: 0, lot: null, turnId: null, turnType: null, turnEndsAt: null };
+    this.addLog(`Round ${this.round} started. ${this.name(this.seats[0])} opens the first pick.`);
+    this.beginLot(0);
     this.touch();
     return {};
   }
@@ -193,12 +214,14 @@ export class Room {
     return this.settings.roster - this.teams[pid].picks.length;
   }
 
+  // Players can bid every token they have left. Going all-in early can leave
+  // empty slots at the end, and that's part of the game.
   maxBid(pid) {
-    const t = this.teams[pid];
-    const slots = this.slotsLeft(pid);
-    if (slots <= 0) return 0;
-    // Keep 1 token for every other open slot.
-    return t.tokensLeft - (slots - 1);
+    return this.slotsLeft(pid) > 0 ? this.teams[pid].tokensLeft : 0;
+  }
+
+  canAct(pid) {
+    return this.maxBid(pid) >= 1;
   }
 
   openItems() {
@@ -210,65 +233,67 @@ export class Room {
     if (this.log.length > 40) this.log.shift();
   }
 
-  setTurn(pid, type) {
+  setTurn(pid, type, ms) {
     const a = this.auction;
     a.turnId = pid;
     a.turnType = type;
-    a.turnEndsAt = this.settings.timer ? Date.now() + this.settings.timer * 1000 : null;
+    const wait = ms ?? (this.settings.timer ? this.settings.timer * 1000 : null);
+    a.turnEndsAt = wait ? Date.now() + wait : null;
     a.turnSeq = (a.turnSeq ?? 0) + 1;
   }
 
   draftDone() {
-    return this.seats.every((s) => this.slotsLeft(s) <= 0) || this.openItems().length === 0;
+    return !this.seats.some((s) => this.canAct(s)) || this.auction.queue.length === 0;
   }
 
-  beginNomination(fromIdx) {
+  // Reveal the next hidden pick. The opener (rotating each pick) must open the bidding.
+  beginLot(fromIdx) {
+    const a = this.auction;
     if (this.draftDone()) return this.finishDraft();
     const n = this.seats.length;
     for (let k = 0; k < n; k++) {
       const idx = (fromIdx + k) % n;
       const sid = this.seats[idx];
-      if (this.slotsLeft(sid) > 0) {
-        this.auction.nominatorIdx = idx;
-        this.auction.lot = null;
-        this.setTurn(sid, "nominate");
+      if (this.canAct(sid)) {
+        const itemId = a.queue.shift();
+        a.openerIdx = idx;
+        a.revealed += 1;
+        a.lot = {
+          itemId,
+          highBid: 0,
+          highBidderId: null,
+          active: this.seats.filter((s) => this.canAct(s)),
+          lastActorIdx: idx,
+        };
+        this.setTurn(sid, "reveal", REVEAL_MS);
         return;
       }
     }
     this.finishDraft();
   }
 
-  nominate(pid, itemId, bid) {
+  // Called when the reveal drumroll ends.
+  openLot() {
     const a = this.auction;
-    if (this.phase !== "auction" || a.turnType !== "nominate" || a.turnId !== pid)
-      return { error: "It isn't your turn to put a pick up." };
-    const item = this.board.find((b) => b.id === itemId && !b.ownerId);
-    if (!item) return { error: "That pick is already taken." };
-    const amount = Math.floor(Number(bid));
-    const max = this.maxBid(pid);
-    if (!(amount >= 1 && amount <= max))
-      return { error: `Your opening bid has to be between 1 and ${max}.` };
-    a.lot = { itemId, highBid: amount, highBidderId: pid, active: [], lastActorIdx: a.nominatorIdx };
-    // Everyone else who still needs picks joins the bidding, in seat order.
-    a.lot.active = this.seats.filter((s) => s === pid || this.slotsLeft(s) > 0);
-    this.addLog(`${this.name(pid)} put up ${item.name} at ${amount}.`);
-    this.advanceBidding();
-    this.touch();
-    return {};
+    const item = this.board.find((b) => b.id === a.lot.itemId);
+    this.addLog(`Revealed: ${item.name}. ${this.name(a.turnId)} opens the bidding.`);
+    this.setTurn(a.turnId, "open");
   }
 
   bid(pid, amount) {
     const a = this.auction;
-    if (this.phase !== "auction" || a.turnType !== "bid" || a.turnId !== pid)
+    if (this.phase !== "auction" || !["open", "bid"].includes(a.turnType) || a.turnId !== pid)
       return { error: "It isn't your turn to bid." };
     const amt = Math.floor(Number(amount));
     const max = this.maxBid(pid);
-    if (!(amt > a.lot.highBid && amt <= max))
-      return { error: `Bid more than ${a.lot.highBid}, up to ${max}.` };
+    const min = a.lot.highBid + 1;
+    if (!(amt >= min && amt <= max)) return { error: `Bid between ${min} and ${max}.` };
+    const opening = a.turnType === "open";
     a.lot.highBid = amt;
     a.lot.highBidderId = pid;
     a.lot.lastActorIdx = this.seats.indexOf(pid);
-    this.addLog(`${this.name(pid)} bid ${amt}.`);
+    const item = this.board.find((b) => b.id === a.lot.itemId);
+    this.addLog(opening ? `${this.name(pid)} opened ${item.name} at ${amt}.` : `${this.name(pid)} bid ${amt}.`);
     this.advanceBidding();
     this.touch();
     return {};
@@ -277,7 +302,7 @@ export class Room {
   pass(pid, auto = false) {
     const a = this.auction;
     if (this.phase !== "auction" || a.turnType !== "bid" || a.turnId !== pid)
-      return { error: "It isn't your turn." };
+      return { error: a.turnType === "open" && a.turnId === pid ? "You open this one, so you can't pass." : "It isn't your turn." };
     a.lot.active = a.lot.active.filter((s) => s !== pid);
     a.lot.lastActorIdx = this.seats.indexOf(pid);
     this.addLog(`${this.name(pid)} ${auto ? "ran out of time and passed" : "passed"}.`);
@@ -290,9 +315,7 @@ export class Room {
     const a = this.auction;
     const lot = a.lot;
     // Drop anyone who can't top the current bid.
-    lot.active = lot.active.filter(
-      (s) => s === lot.highBidderId || this.maxBid(s) > lot.highBid
-    );
+    lot.active = lot.active.filter((s) => s === lot.highBidderId || this.maxBid(s) > lot.highBid);
     const others = lot.active.filter((s) => s !== lot.highBidderId);
     if (others.length === 0) return this.award();
     const n = this.seats.length;
@@ -318,7 +341,7 @@ export class Room {
     this.addLog(`${this.name(lot.highBidderId)} won ${item.name} for ${lot.highBid}.`);
     a.lastAward = { itemId: item.id, by: lot.highBidderId, price: lot.highBid, at: Date.now() };
     a.lot = null;
-    this.beginNomination(a.nominatorIdx + 1);
+    this.beginLot(a.openerIdx + 1);
   }
 
   // Called when a turn timer runs out, or when the host skips a stuck player.
@@ -326,10 +349,10 @@ export class Room {
     const a = this.auction;
     if (this.phase !== "auction" || !a?.turnId) return;
     const pid = a.turnId;
-    if (a.turnType === "nominate") {
-      const item = this.openItems()[0];
-      this.addLog(`${this.name(pid)} ran out of time, so ${item.name} went up at 1.`);
-      this.nominate(pid, item.id, 1);
+    if (a.turnType === "reveal") return this.openLot();
+    if (a.turnType === "open") {
+      this.addLog(`${this.name(pid)} ran out of time, so it opens at 1.`);
+      this.bid(pid, 1);
     } else {
       this.pass(pid, true);
     }
@@ -338,7 +361,12 @@ export class Room {
   finishDraft() {
     this.phase = "showdown";
     this.auction = { ...this.auction, turnId: null, turnType: null, turnEndsAt: null, lot: null };
-    this.addLog("The draft is done. Showdown time.");
+    const short = this.seats.filter((s) => this.slotsLeft(s) > 0).map((s) => this.name(s));
+    this.addLog(
+      short.length
+        ? `The draft is done. ${short.join(", ")} ran out of tokens with empty slots. Showdown time.`
+        : "The draft is done. Showdown time."
+    );
   }
 
   // ---------- showdown & verdict ----------
@@ -382,6 +410,20 @@ export class Room {
     return {};
   }
 
+  // Picks stay secret until they come up. In the lobby only the host can peek (to reroll or swap).
+  boardFor(forId) {
+    if (this.phase === "lobby") {
+      return this.isHost(forId) ? this.board : this.board.map((b) => ({ id: b.id, hidden: true }));
+    }
+    if (this.phase !== "auction") return this.board;
+    const a = this.auction;
+    return this.board.map((b) => {
+      if (b.ownerId) return b;
+      if (a.lot?.itemId === b.id && a.turnType !== "reveal") return b;
+      return { id: b.id, hidden: true };
+    });
+  }
+
   // ---------- what each client sees ----------
   view(forId) {
     const me = this.players.get(forId);
@@ -394,6 +436,7 @@ export class Room {
       settings: this.settings,
       limits: LIMITS,
       boardSizeNeeded: this.boardSizeNeeded(),
+      nextStarterId: this.phase === "lobby" ? this.nextStarterId() : null,
       busy: this.busy,
       you: me
         ? { id: me.id, name: me.name, spectator: me.spectator, isHost: this.isHost(me.id) }
@@ -409,7 +452,8 @@ export class Room {
           isHost: this.isHost(p.id),
           seated: this.seats.includes(p.id) && this.phase !== "lobby",
         })),
-      board: this.board,
+      board: this.boardFor(forId),
+      boardTotal: this.board.length,
       boardSource: this.boardSource,
       boardPrompt: this.boardPrompt,
       seats: this.phase === "lobby" ? [] : this.seats,
@@ -426,6 +470,8 @@ export class Room {
               turnEndsAt: a.turnEndsAt,
               lot: a.lot,
               lastAward: a.lastAward ?? null,
+              revealed: a.revealed,
+              hiddenLeft: a.queue.length,
               seq: a.turnSeq,
             }
           : null,

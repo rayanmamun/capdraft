@@ -224,14 +224,6 @@ io.on("connection", (socket) => {
     broadcast(room);
   });
 
-  handle("auction:nominate", ({ itemId, bid }) => {
-    const { room, player } = getCtx(socket);
-    if (!room) return;
-    const r = room.nominate(player.id, itemId, bid);
-    if (r.error) return toast(socket, r.error);
-    afterAuctionMove(room);
-  });
-
   handle("auction:bid", ({ amount }) => {
     const { room, player } = getCtx(socket);
     if (!room) return;
