@@ -192,13 +192,9 @@ export class Room {
     this.verdict = null;
     this.log = [];
     this.phase = "auction";
-    // Picks come up one at a time, in a random order nobody knows in advance.
-    const queue = this.board.map((b) => b.id);
-    for (let i = queue.length - 1; i > 0; i--) {
-      const j = crypto.randomInt(i + 1);
-      [queue[i], queue[j]] = [queue[j], queue[i]];
-    }
-    this.auction = { queue, revealed: 0, openerIdx: 0, lot: null, turnId: null, turnType: null, turnEndsAt: null };
+    // Picks come up one at a time. There is no reveal order stored anywhere: the server
+    // draws each pick at random only at the moment it comes up (see beginLot).
+    this.auction = { revealedIds: new Set(), revealed: 0, openerIdx: 0, lot: null, turnId: null, turnType: null, turnEndsAt: null };
     this.addLog(`Round ${this.round} started. ${this.name(this.seats[0])} opens the first pick.`);
     this.beginLot(0);
     this.touch();
@@ -228,6 +224,21 @@ export class Room {
     return this.board.filter((b) => !b.ownerId);
   }
 
+  // Picks that haven't come up yet this round.
+  unrevealed() {
+    const seen = this.auction?.revealedIds;
+    return this.board.filter((b) => !seen?.has(b.id));
+  }
+
+  // Draw the next pick at random from those still hidden, right when it's needed.
+  drawNextPick() {
+    const left = this.unrevealed();
+    if (!left.length) return null;
+    const item = left[crypto.randomInt(left.length)];
+    this.auction.revealedIds.add(item.id);
+    return item.id;
+  }
+
   addLog(text) {
     this.log.push({ t: Date.now(), text });
     if (this.log.length > 40) this.log.shift();
@@ -243,7 +254,7 @@ export class Room {
   }
 
   draftDone() {
-    return !this.seats.some((s) => this.canAct(s)) || this.auction.queue.length === 0;
+    return !this.seats.some((s) => this.canAct(s)) || this.unrevealed().length === 0;
   }
 
   // Reveal the next hidden pick. The opener (rotating each pick) must open the bidding.
@@ -255,7 +266,7 @@ export class Room {
       const idx = (fromIdx + k) % n;
       const sid = this.seats[idx];
       if (this.canAct(sid)) {
-        const itemId = a.queue.shift();
+        const itemId = this.drawNextPick();
         a.openerIdx = idx;
         a.revealed += 1;
         a.lot = {
@@ -410,17 +421,22 @@ export class Room {
     return {};
   }
 
-  // Picks stay secret until they come up. In the lobby only the host can peek (to reroll or swap).
+  // Picks stay secret until they come up. In the lobby only the host can peek (to reroll or
+  // swap), and they see the picks in A to Z order, which says nothing about the reveal order
+  // (that isn't decided until each pick comes up). Hidden picks carry no id, so nobody can
+  // match them to what the host saw.
   boardFor(forId) {
+    const hidden = { hidden: true };
     if (this.phase === "lobby") {
-      return this.isHost(forId) ? this.board : this.board.map((b) => ({ id: b.id, hidden: true }));
+      if (!this.isHost(forId)) return this.board.map(() => hidden);
+      return [...this.board].sort((x, y) => x.name.localeCompare(y.name, undefined, { sensitivity: "base" }));
     }
     if (this.phase !== "auction") return this.board;
     const a = this.auction;
     return this.board.map((b) => {
       if (b.ownerId) return b;
       if (a.lot?.itemId === b.id && a.turnType !== "reveal") return b;
-      return { id: b.id, hidden: true };
+      return hidden;
     });
   }
 
@@ -471,7 +487,7 @@ export class Room {
               lot: a.lot,
               lastAward: a.lastAward ?? null,
               revealed: a.revealed,
-              hiddenLeft: a.queue.length,
+              hiddenLeft: this.unrevealed().length,
               seq: a.turnSeq,
             }
           : null,

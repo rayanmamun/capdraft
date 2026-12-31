@@ -369,7 +369,7 @@
           `${drafters.length} players need ${S.boardSizeNeeded} picks. ${host ? "Reroll to make a bigger board." : ""}`),
         S.boardSource !== "ai" && h("p", { class: "muted small", style: "margin:0" }, "Stand-in board: the AI isn't switched on yet, so this comes from a short built-in list."),
         host && h("details", { open: ui.peek || null, ontoggle: (e) => (ui.peek = e.target.open) },
-          h("summary", { class: "muted small" }, "Peek at the board to swap picks (spoilers)"),
+          h("summary", { class: "muted small" }, "Peek at the board to swap picks (A to Z, not the reveal order)"),
           list
         )
       );

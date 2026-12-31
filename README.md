@@ -6,7 +6,7 @@ in a turn-based auction, then an AI Judge crowns the winner and everyone can sav
 This build covers the PRFAQ's 30-day test scope: **turn-based auction, shareable room link,
 AI Judge with rationale, post-game image export**. Also included because they were cheap:
 spectator / big-screen view (`?watch=1`), optional one-line pitches in the Showdown,
-host can reroll the board or swap single picks, reconnect on the same phone, round-win tally.
+host can reroll the board or swap single picks (the host peeks A to Z; each pick is drawn at random only when it comes up, so nobody knows the order), reconnect on the same phone, round-win tally.
 
 Not built (per the PRFAQ): accounts, native apps, leaderboards, voice chat, public matchmaking,
 Silent Auction.
