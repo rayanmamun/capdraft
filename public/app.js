@@ -452,7 +452,12 @@
       lotBody = [
         h("p", { class: "muted small", style: "margin:0" }, `Pick ${a.revealed}`),
         h("div", { class: "mystery" }, "?"),
-        h("p", { class: "turn", style: "margin:0" }, "Next pick coming up…"),
+        h("p", { class: "turn", style: "margin:0" },
+          a.lot?.auto === "broke"
+            ? `Next pick coming up… it goes to ${a.turnId === myId ? "you" : nameOf(a.turnId)} for free (out of tokens).`
+            : a.lot?.auto === "alone"
+              ? `Next pick coming up… it goes to ${a.turnId === myId ? "you" : nameOf(a.turnId)} for 1 (nobody else can bid).`
+              : "Next pick coming up…"),
       ];
     } else if (lotItem) {
       const opening = a.turnType === "open";
@@ -476,7 +481,9 @@
 
     const lotCard = h("div", { class: "card lot" },
       justSold && h("p", { class: "small", style: "color:var(--good);font-weight:700" },
-        `Sold: ${soldItem?.name} to ${justSold.by === myId ? "you" : nameOf(justSold.by)} for ${justSold.price}`),
+        justSold.auto === "broke"
+          ? `Auto-drafted: ${soldItem?.name} to ${justSold.by === myId ? "you" : nameOf(justSold.by)} for free`
+          : `Sold: ${soldItem?.name} to ${justSold.by === myId ? "you" : nameOf(justSold.by)} for ${justSold.price}`),
       lotBody,
       isHost() && !myTurn && !revealing && h("button", { class: "small ghost", style: "margin-top:8px", onclick: () => send("host:skip") },
         a.turnType === "open" ? `Open for ${nameOf(a.turnId)} at 1` : `Pass for ${nameOf(a.turnId)}`)
@@ -595,34 +602,99 @@
   }
 
   // ---------- results ----------
-  async function saveImage() {
-    try {
-      const canvas = window.CapDraftImage.draw(S, location.host);
-      const blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
-      const file = new File([blob], `capdraft-${S.code}-round${S.round}.png`, { type: "image/png" });
-      send("image:exported");
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        try {
-          await navigator.share({ files: [file], title: "CapDraft results" });
-          return;
-        } catch (e) {
-          if (e.name === "AbortError") return;
-        }
+  // The image is drawn ahead of time, as soon as the results show. Phones (above all iPhone
+  // Safari) only open the share sheet if it's called straight from the tap, with no waiting
+  // first, so drawing it on tap made sharing fail on some phones.
+  const imageCache = { key: null, file: null, url: null, pending: null };
+  const imageKey = () => `${S.code}:${S.round}:${S.verdict?.winnerId}:${S.verdict?.headline}`;
+
+  function prepareImage() {
+    const key = imageKey();
+    if (imageCache.key === key && (imageCache.file || imageCache.pending)) return imageCache.pending;
+    imageCache.key = key;
+    imageCache.file = null;
+    if (imageCache.url) URL.revokeObjectURL(imageCache.url);
+    imageCache.url = null;
+    imageCache.pending = new Promise((resolve) => {
+      try {
+        const canvas = window.CapDraftImage.draw(S, location.host);
+        canvas.toBlob((blob) => {
+          if (imageCache.key !== key) return resolve(null);
+          if (!blob) return resolve(null);
+          imageCache.file = new File([blob], `capdraft-${S.code}-round${S.round}.png`, { type: "image/png" });
+          imageCache.url = URL.createObjectURL(blob);
+          resolve(imageCache.file);
+        }, "image/png");
+      } catch (e) {
+        console.error(e);
+        resolve(null);
       }
-      const url = URL.createObjectURL(blob);
-      const a = h("a", { href: url, download: file.name });
-      document.body.append(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 5000);
-    } catch (e) {
-      console.error(e);
-      toast("Couldn't make the image on this device.");
+    });
+    return imageCache.pending;
+  }
+
+  // In-app browsers (WhatsApp, Instagram, Facebook, Messenger, Snapchat, LINE, WeChat...) and
+  // iPhones often ignore download links, so there we show the image to press and hold instead.
+  const ua = navigator.userAgent || "";
+  const isInApp = /FBAN|FBAV|FB_IAB|Instagram|Messenger|WhatsApp|Snapchat|Line\/|MicroMessenger|TikTok|; wv\)/i.test(ua);
+  const isIOS = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+  function showImageSheet(file, url, note) {
+    document.querySelector(".imgsheet")?.remove();
+    const close = () => sheet.remove();
+    const sheet = h("div", { class: "imgsheet", onclick: (e) => e.target === sheet && close() },
+      h("div", { class: "imgsheet-box stack" },
+        h("div", { class: "row between" },
+          h("h3", { style: "margin:0" }, "Your results image"),
+          h("button", { class: "small ghost", onclick: close }, "Close")
+        ),
+        h("p", { class: "small", style: "margin:0" }, note),
+        h("img", { src: url, alt: "CapDraft results image" }),
+        !isInApp && h("a", { class: "button block", href: url, download: file.name }, "Download image")
+      )
+    );
+    document.body.append(sheet);
+  }
+
+  const holdNote = isInApp
+    ? "Press and hold the image to save or share it. If that doesn't work, open this page in Safari or Chrome."
+    : "Press and hold the image to save or share it.";
+
+  function shareImage() {
+    const file = imageCache.key === imageKey() ? imageCache.file : null;
+    if (!file) {
+      // Not drawn yet (very rare): draw it, then show it to press and hold.
+      toast("Making the image…");
+      prepareImage().then((f) => (f ? showImageSheet(f, imageCache.url, holdNote) : toast("Couldn't make the image on this device.")));
+      return;
     }
+    send("image:exported");
+    let canShareFiles = false;
+    try {
+      canShareFiles = !!(navigator.canShare && navigator.canShare({ files: [file] }));
+    } catch {}
+    if (canShareFiles) {
+      // Called straight from the tap, so the phone allows the share sheet.
+      navigator
+        .share({ files: [file], title: "CapDraft results", text: `CapDraft: ${S.settings.prompt}. Play at ${location.host}` })
+        .catch((e) => {
+          if (e && e.name === "AbortError") return; // they closed the share sheet
+          showImageSheet(file, imageCache.url, holdNote);
+        });
+      return;
+    }
+    if (isInApp || isIOS) return showImageSheet(file, imageCache.url, holdNote);
+    // Computers: download it, and show it too in case the browser blocks the download.
+    const a = h("a", { href: imageCache.url, download: file.name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    showImageSheet(file, imageCache.url, "Downloaded. You can also right-click the image to copy it.");
   }
 
   function viewResults() {
     const v = S.verdict;
+    prepareImage();
     const ranked = v.teams;
     return h("div", { class: "stack" },
       header(h("span", { class: "tag" }, `Round ${S.round}`)),
@@ -649,7 +721,7 @@
         "Round wins: ", S.players.filter((p) => !p.spectator).map((p) => `${p.name} ${p.wins}`).join(" · ")),
       dock(
         h("div", { class: "row" },
-          h("button", { class: isHost() ? "grow" : "primary grow", onclick: saveImage }, "Save results image"),
+          h("button", { class: isHost() ? "grow" : "primary grow", onclick: shareImage }, "Share results image"),
           isHost() && h("button", { class: "primary grow", onclick: () => send("round:again") }, "Play another round")
         ),
         !isHost() && h("p", { class: "center muted small", style: "margin:0" }, `${hostName()} can start another round.`)

@@ -71,7 +71,7 @@ async function playRound(phones, host, round) {
     const t = st.teams[sid];
     const spent = t.picks.reduce((s, iid) => s + st.board.find((b) => b.id === iid).price, 0);
     if (t.picks.length > st.settings.roster) fail("roster overfull");
-    if (t.picks.length < st.settings.roster && t.tokensLeft > 0) fail("draft ended with a player who could still bid");
+    if (t.picks.length < st.settings.roster) fail("draft ended with an empty slot (out-of-token players should be auto-drafted)");
     if (spent + t.tokensLeft !== st.settings.budget || t.tokensLeft < 0) fail("budget maths wrong");
   }
   console.log(`round ${round}: ${moves} moves, teams`, st.seats.map((s) => `${st.players.find((p) => p.id === s).name}=${st.teams[s].tokensLeft} left`).join(", "));

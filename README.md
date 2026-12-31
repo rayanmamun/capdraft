@@ -19,11 +19,12 @@ Silent Auction.
    and turn timer (30s/60s/none), then builds the board. Picks have no prices.
 4. Auction: the opening player puts a pick up with an opening bid. Going around the table, each
    player bids more or passes; once you pass you're out for that pick. Last one standing wins it.
-   The next player puts the next pick up. You always keep 1 token for each empty slot, so you can
-   never get stuck. Timer runs out = auto-pass (or the first pick goes up at 1). The host can
-   also skip a stuck player.
+   The next player puts the next pick up. You can bid every token you have left. If you run out
+   of tokens with empty slots, you're auto-drafted the next picks for free, so nobody waits on you.
+   If only one player can still bid, they get each pick for 1. Timer runs out = auto-pass (or the
+   pick opens at 1). The host can also skip a stuck player.
 5. Showdown: squads side by side, optional pitch, the host calls the Judge.
-6. Results: winner, headline, rationale, a score, take and roast per team, "Save results image",
+6. Results: winner, headline, rationale, a score, take and roast per team, "Share results image",
    "Play another round".
 
 ## Run it on your computer

@@ -1,5 +1,5 @@
 // Rule checks: hidden picks revealed one at a time, opener must open, bids up to all tokens left,
-// timers, and players who go all-in early.
+// timers, auto-drafting players who are out of tokens, and a lone bidder getting picks for 1.
 process.env.REVEAL_MS = "10";
 const assert = (await import("node:assert/strict")).default;
 const { Room } = await import("../server/game.js");
@@ -41,15 +41,30 @@ r.autoAct();
 r.bid(b.id, 15);
 assert.equal(r.teams[b.id].tokensLeft, 0);
 assert.equal(r.teams[b.id].picks.length, 1);
-// B is broke with 2 empty slots, so A gets every remaining turn and wins each pick alone.
-r.autoAct(); r.bid(a.id, 1);
-r.autoAct(); r.bid(a.id, 13);
+// B is out of tokens with 2 empty slots, so the next two picks are auto-drafted to B for free,
+// with no bidding and nobody waiting on B.
+for (let k = 0; k < 2; k++) {
+  assert.equal(r.auction.turnType, "reveal");
+  assert.equal(r.auction.turnId, b.id);
+  assert.equal(r.auction.lot.auto, "broke");
+  r.autoAct(); // drumroll ends: straight to B
+  assert.equal(r.auction.lastAward.by, b.id);
+  assert.equal(r.auction.lastAward.price, 0);
+}
+assert.equal(r.teams[b.id].picks.length, 3);
+assert.equal(r.teams[b.id].tokensLeft, 0);
+// Now A is the only one who can still bid, so A gets each remaining pick for 1, no tapping needed.
+for (let k = 0; k < 2; k++) {
+  assert.equal(r.auction.turnType, "reveal");
+  assert.equal(r.auction.lot.auto, "alone");
+  r.autoAct();
+  assert.equal(r.auction?.lastAward?.price ?? 1, 1);
+}
 assert.equal(r.teams[a.id].picks.length, 3);
+assert.equal(r.teams[a.id].tokensLeft, 12);
 assert.equal(r.phase, "showdown");
-assert.equal(r.teams[b.id].picks.length, 1);
-assert.ok(r.log.at(-1).text.includes("B ran out of tokens"));
 // After the draft, revealed picks are shown; picks that never came up stay on the board unowned.
-assert.equal(r.view(b.id).board.filter((x) => x.ownerId).length, 4);
+assert.equal(r.view(b.id).board.filter((x) => x.ownerId).length, 6);
 
 // Each new game starts with the next player, cycling through everyone.
 {

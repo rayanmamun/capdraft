@@ -253,15 +253,36 @@ export class Room {
     a.turnSeq = (a.turnSeq ?? 0) + 1;
   }
 
+  // Out of tokens but still has empty slots: gets the next picks for free.
+  isBroke(pid) {
+    return this.slotsLeft(pid) > 0 && this.teams[pid].tokensLeft < 1;
+  }
+
   draftDone() {
-    return !this.seats.some((s) => this.canAct(s)) || this.unrevealed().length === 0;
+    return !this.seats.some((s) => this.slotsLeft(s) > 0) || this.unrevealed().length === 0;
   }
 
   // Reveal the next hidden pick. The opener (rotating each pick) must open the bidding.
+  // Two cases skip the bidding so nobody waits:
+  // - a player who is out of tokens with empty slots is auto-drafted the next pick, for free;
+  // - if only one player can still bid, they get the pick for 1 token (the lowest opening bid).
   beginLot(fromIdx) {
     const a = this.auction;
     if (this.draftDone()) return this.finishDraft();
     const n = this.seats.length;
+    a.nextFrom = fromIdx;
+    const autoLot = (sid, price, reason) => {
+      const itemId = this.drawNextPick();
+      a.revealed += 1;
+      a.lot = { itemId, highBid: price, highBidderId: sid, active: [sid], lastActorIdx: this.seats.indexOf(sid), auto: reason };
+      this.setTurn(sid, "reveal", REVEAL_MS);
+    };
+    for (let k = 0; k < n; k++) {
+      const sid = this.seats[(fromIdx + k) % n];
+      if (this.isBroke(sid)) return autoLot(sid, 0, "broke");
+    }
+    const bidders = this.seats.filter((s) => this.canAct(s));
+    if (bidders.length === 1) return autoLot(bidders[0], 1, "alone");
     for (let k = 0; k < n; k++) {
       const idx = (fromIdx + k) % n;
       const sid = this.seats[idx];
@@ -287,6 +308,15 @@ export class Room {
   openLot() {
     const a = this.auction;
     const item = this.board.find((b) => b.id === a.lot.itemId);
+    if (a.lot.auto) {
+      const who = this.name(a.lot.highBidderId);
+      this.addLog(
+        a.lot.auto === "broke"
+          ? `Revealed: ${item.name}. ${who} is out of tokens, so it's auto-drafted to them for free.`
+          : `Revealed: ${item.name}. ${who} is the only one who can still bid, so it's theirs for 1.`
+      );
+      return this.award();
+    }
     this.addLog(`Revealed: ${item.name}. ${this.name(a.turnId)} opens the bidding.`);
     this.setTurn(a.turnId, "open");
   }
@@ -349,10 +379,11 @@ export class Room {
     const t = this.teams[lot.highBidderId];
     t.tokensLeft -= lot.highBid;
     t.picks.push(item.id);
-    this.addLog(`${this.name(lot.highBidderId)} won ${item.name} for ${lot.highBid}.`);
-    a.lastAward = { itemId: item.id, by: lot.highBidderId, price: lot.highBid, at: Date.now() };
+    if (!lot.auto) this.addLog(`${this.name(lot.highBidderId)} won ${item.name} for ${lot.highBid}.`);
+    a.lastAward = { itemId: item.id, by: lot.highBidderId, price: lot.highBid, at: Date.now(), auto: lot.auto || null };
     a.lot = null;
-    this.beginLot(a.openerIdx + 1);
+    // Auto picks don't use up anyone's turn to open, so the opener rotation carries on.
+    this.beginLot(lot.auto ? a.nextFrom : a.openerIdx + 1);
   }
 
   // Called when a turn timer runs out, or when the host skips a stuck player.
@@ -375,7 +406,7 @@ export class Room {
     const short = this.seats.filter((s) => this.slotsLeft(s) > 0).map((s) => this.name(s));
     this.addLog(
       short.length
-        ? `The draft is done. ${short.join(", ")} ran out of tokens with empty slots. Showdown time.`
+        ? `The draft is done. The board ran out before ${short.join(", ")} filled every slot. Showdown time.`
         : "The draft is done. Showdown time."
     );
   }
